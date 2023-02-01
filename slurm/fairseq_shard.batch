@@ -1,0 +1,70 @@
+#!/bin/bash
+#SBATCH --job-name=shard-xlmr-slav  # nom du job
+#SBATCH --partition=almanach
+#SBATCH --account=almanach
+#SBATCH --cpus-per-task=16           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/shard/shard_%j.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/shard/shard_%j.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+CWD=`pwd`
+WKD='/scratch/_projets_/almanach/WMT22'
+BPEDIR=$WKD/data/TRANSLIT_BITEXT/bped
+SHARDIR=$WKD/data/TRANSLIT_BITEXT/sharded
+JOBS=20
+SCRIPTS=/home/lnishimw/scripts/wmt22/src
+
+#==== PREPROCESS ====
+
+for sub in xlmr; do
+    OLDIFS=$IFS; IFS=',';
+    for i in cl,en cl,ul cs,ul en,rl en,ul; do 
+        set -- $i;
+        name=$1$2$sub
+        # VOCABDIR=$BPEDIR/uniform_$sub/$1$2/bpe_uniform_$sub.vocab
+        # VOCABDEST=$BPEDIR/biling/uniform/$sub/$1-$2
+        # #Create fairseq shared vocabulary for all the languages
+        # #strip first three special tokens and append fake counts for each vocab
+        # #see also https://github.com/pytorch/fairseq/issues/859
+        # tail -n +4 $VOCABDIR | cut -f1 | sed 's/$/ 100/g' \
+        # > $VOCABDEST/dict.bi.txt
+        
+        #NAME NOTE: Search for all training files with the .spm suffix; 
+        #this allows us to drop .spm and use dataset.xx-yy as the basename
+        #of dataset.xx-yy.xx & dataset.xx-yy.yy for finding parallel files
+        echo $BPEDIR/multi/pretrained/$sub/$1-$2/train/train.$1-$2
+        python $SCRIPTS/collect_data_files.py \
+            $BPEDIR/multi/pretrained/$sub/$1-$2/train/ \
+            $SCRIPTS/configs/config.$name.train.yml \
+            "['en','cl','cs','ul','rl']" \
+            --suffix .spm 
+        #Shard the data; smaller datasets will be replicated into the 
+        #shards that they're missing from. For motivation on replication,
+        #see the end of section 2: https://arxiv.org/abs/2010.11125
+        python $SCRIPTS/shard_data.py \
+            --configs $SCRIPTS/configs/config.$name.train.yml \
+            --outdir $SHARDIR/multi/pretrained/$sub \
+            --min-n-shards 10
+
+        
+        #fairseq asks dev and test data to be in the first shard
+        cp $BPEDIR/multi/pretrained/$sub/$1-$2/dev/dev.$1-$2* $SHARDIR/multi/pretrained/$sub/001
+        cp $BPEDIR/multi/pretrained/$sub/$1-$2/test/test.$1-$2* $SHARDIR/multi/pretrained/$sub/001
+    done
+    IFS=$OLDIFS
+done

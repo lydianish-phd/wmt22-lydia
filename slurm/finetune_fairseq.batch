@@ -1,0 +1,74 @@
+#!/bin/bash
+#SBATCH --job-name=finetune-en-uk  # nom du job
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:rtx8000:1
+#SBATCH --cpus-per-task=16           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/finetune/finetune_%j.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/finetune/finetune_%j.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+
+#Here is the script to finetune a bilingual model on a unidirection translation
+#supose the the base model has been trained for en->uk and uk->en, we can finetune the model
+#for just a direction, e.g. uk->en
+# You need to update the language pair [2, 40]
+# update the name of the model and the new model [43,44,54]
+# set the direction of the translation, en->uk or  uk->en [56,73]
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+WKD='/scratch/_projets_/almanach/WMT22'
+FAIRDIR=$WKD/data/PARALLEL/fairseq
+MODELDIR=$WKD/models/biling/en-uk/biling-model/
+
+cd /home/lnishimw/scripts/wmt22/fairseq
+
+for sub in 64k; do 
+    OLDIFS=$IFS; IFS=',';
+    for i in en,uk; do
+        set -- $i;
+        BASEMODELNAME=${MODELDIR}model_b$sub$1$2
+        MODELNAME=${MODELDIR}finetune_b$sub$2$1
+
+        mkdir -p $MODELNAME
+        mkdir -p $MODELNAME/chkpt
+
+        echo $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt)
+        
+        fairseq-train \
+            $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt) \
+            --save-dir $MODELNAME/chkpt \
+            --task multilingual_translation \
+            --lang-pairs $2-$1  \
+            --arch multilingual_transformer \
+            --share-encoders \
+            --share-decoders \
+            --share-all-embeddings \
+            --optimizer adam --adam-betas '(0.9, 0.98)' \
+            --clip-norm 0.0 --lr 5e-4 --lr-scheduler inverse_sqrt \
+            --warmup-updates 4000 --dropout 0.3 \
+            --weight-decay 0.0001 \
+            --criterion label_smoothed_cross_entropy \
+            --label-smoothing 0.1 --max-tokens 10240 \
+            --skip-invalid-size-inputs-valid-test \
+            --num-workers 2 \
+            --update-freq 2 \
+            --patience 10 \
+            --max-update 100000 \
+            --log-format json --log-interval 1000 \
+           | tee /scratch/lnishimw/logs/wmt22/finetune/finetune$22$1$sub.log
+    done
+    IFS=$OLDIFS
+done

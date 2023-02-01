@@ -1,0 +1,80 @@
+#!/bin/bash
+#SBATCH --job-name=finetune-xlmr-cs-uk  # nom du job
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:rtx8000:1
+#SBATCH --cpus-per-task=16           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/finetune/finetune_%A_%a.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/finetune/finetune_%A_%a.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+#SBATCH --array=0-10%1         # 6 travaux ayant les indices 0, 2, 4, 6, 8, et 10
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+WKD='/scratch/_projets_/almanach/WMT22' # change this as appropriate
+FAIRDIR=$WKD/data/PARALLEL/fairseq
+pretrained=$WKD/models/multi/xlmr.base #/model.pt
+sub=xlmr 
+
+cd /home/lnishimw/scripts/wmt22/fairseq
+
+for i in cs,uk; do
+    OLDIFS=$IFS; IFS=',';
+    set -- $i;
+    MODELDIR=$WKD/models/multi/$1-$2/multi-model/
+    MODELNAME=${MODELDIR}model_m$sub$1$2
+    
+    mkdir -p $MODELNAME
+    mkdir -p $MODELNAME/chkpt
+    echo $(cat $FAIRDIR/multi/pretrained/$sub/bins.txt)
+    
+    fairseq-train \
+         $(cat $FAIRDIR/multi/pretrained/$sub/bins.txt) \
+         --save-dir $MODELNAME/chkpt \
+         --task translation_from_pretrained_xlm \
+         --arch transformer_from_pretrained_xlm \
+         --pretrained-xlm-checkpoint $pretrained \
+         --encoder-learned-pos \
+         --decoder-learned-pos \
+         --share-all-embeddings \
+         --encoder-embed-dim 768 \
+         --decoder-embed-dim 768 \
+         --encoder-ffn-embed-dim 3072 \
+         --decoder-ffn-embed-dim 3072 \
+         --encoder-layers 12 \
+         --decoder-layers 12 \
+         --max-source-positions 512 \
+         --max-target-positions 512 \
+         --source-lang $1 \
+         --target-lang $2 \
+         --optimizer adam --adam-betas '(0.9, 0.98)' \
+         --clip-norm 0.0 \
+         --lr 5e-4 --lr-scheduler inverse_sqrt \
+         --warmup-updates 4000 --dropout 0.3 \
+         --weight-decay 0.0001 \
+         --criterion label_smoothed_cross_entropy \
+         --label-smoothing 0.1 --max-tokens 5120 \
+         --num-workers 2 \
+         --update-freq 2 \
+         --patience 10 \
+	     --save-interval-updates 10000 \
+	     --validate-interval-updates 10000 \
+         --log-format json --log-interval 1000 \
+         --skip-invalid-size-inputs-valid-test \
+        | tee -a /scratch/lnishimw/logs/wmt22/finetune/finetune$12$2$sub.log
+done
+IFS=$OLDIFS
+
+

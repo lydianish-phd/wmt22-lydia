@@ -1,0 +1,117 @@
+#!/bin/bash
+#SBATCH --job-name=gen-fairseq-uk-en-64k  # nom du job
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:rtx8000:1
+#SBATCH --cpus-per-task=2           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/generate/gen_%j.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/generate/gen_%j.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+
+WKD='/scratch/_projets_/almanach/WMT22'
+FAIRDIR=$WKD/data/PARALLEL/fairseq
+SHARDIR=$WKD/data/PARALLEL/sharded
+DATADIR=$WKD/data/PARALLEL/splitted/test
+
+export NUMEXPR_MAX_THREADS=8
+
+cd /home/lnishimw/scripts/wmt22/fairseq
+
+sub=64k # 16k 32k 64k
+
+for i in en,uk; do
+    OLDIFS=$IFS; IFS=',';
+    set -- $i;
+    IFS=$OLDIFS
+    MODELDIR=$WKD/models/biling/$1-$2/biling-model/
+    MODELNAME=${MODELDIR}finetune_b$sub$2$1
+    OUTDIRNAME=$MODELNAME/valid_outputs
+    mkdir -p $OUTDIRNAME
+
+    # output to scores file
+    echo -e "Epoch\t#updates\t$1-$2\t$2-$1" > $OUTDIRNAME.valid.scores
+
+
+    best_score1=-1
+    best_score2=-1
+    # go through available checkpoints (N.B. here written for checkpoints every x updates, not every epoch)
+    for checkpoint_path in `ls -1 -tr ${MODELNAME}/chkpt/checkpoint*.pt`; do
+		checkpoint=`basename $checkpoint_path`
+
+		if [[ $checkpoint == *"best"* ]] || [[ $checkpoint == *"last"* ]]; then
+			continue
+		fi
+		checkpoint_num=`echo $checkpoint | perl -pe 's/^.+?_?([\d_]+)\.pt$/\1/'`
+		epoch=$checkpoint_num
+		#epoch=`echo $checkpoint_num | cut -d"_" -f 1`
+		#update_num=`echo $checkpoint_num | cut -d"_" -f 2`
+		echo "Evaluating checkpoint \"$checkpoint\""
+
+		# # translation forward direction
+		# if [ ! -s $OUTDIRNAME/gen_$12$2.$checkpoint_num ]; then 
+		# 	fairseq-generate $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt) \
+		# 			--task multilingual_translation \
+		# 			--lang-pairs $1-$2  \
+		# 			--source-lang $1 --target-lang $2 \
+		# 			--batch-size 100 \
+		# 			--path ${MODELNAME}/chkpt/$checkpoint \
+		# 			--remove-bpe=sentencepiece \
+		# 			--gen-subset test > $OUTDIRNAME/gen_$12$2.$checkpoint_num
+		# fi
+
+		# translation backward direction
+		if [ ! -s $OUTDIRNAME/gen_$22$1.$checkpoint_num ]; then
+			fairseq-generate $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt) \
+					--task multilingual_translation \
+					--lang-pairs $2-$1  \
+					--source-lang $2 --target-lang $1 \
+					--batch-size 100 \
+					--path ${MODELNAME}/chkpt/$checkpoint \
+					--remove-bpe=sentencepiece \
+					--gen-subset test > $OUTDIRNAME/gen_$22$1.$checkpoint_num
+		fi
+
+		# extract translations
+		# if [ ! -s $OUTDIRNAME/out$12$2.$checkpoint_num.txt ]; then
+		# 	grep ^H $OUTDIRNAME/gen_$12$2.$checkpoint_num | sort -V | cut -f3  > $OUTDIRNAME/out$12$2.$checkpoint_num.txt
+		# fi
+		if [ ! -s $OUTDIRNAME/out$22$1.$checkpoint_num.txt ]; then
+			grep ^H $OUTDIRNAME/gen_$22$1.$checkpoint_num | sort -V | cut -f3  > $OUTDIRNAME/out$22$1.$checkpoint_num.txt
+		fi
+
+		# get sacrebleu scores
+		# score1=`sacrebleu ${DATADIR}"/test.$1-$2.$2" -i $OUTDIRNAME/out$12$2.$checkpoint_num.txt -m bleu -b -w 4 --tokenize intl`
+		score2=`sacrebleu ${DATADIR}"/test.$1-$2.$1" -i $OUTDIRNAME/out$22$1.$checkpoint_num.txt -m bleu -b -w 4 --tokenize intl`
+
+		# best_model1=""
+		best_model2=""
+		# if (( $(echo "$score1 > $best_score1" |bc -l) )); then
+		# 	best_model1="best $1-$2"
+		# 	best_score1=$score1
+		# fi
+		if (( $(echo "$score2 > $best_score2" |bc -l) )); then
+			best_model2="best $2-$1"
+			best_score2=$score2
+		fi
+		
+		# output scores to file
+		echo -e "$epoch\t$update_num\t$score1\t$score2\t$best_model1\t$best_model2" >> $OUTDIRNAME.valid.scores
+		
+    done
+done
+

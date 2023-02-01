@@ -1,0 +1,109 @@
+#!/bin/bash
+#SBATCH --job-name=bpe-xlmr-slav  # nom du job
+#SBATCH --partition=cpu_homogen
+#SBATCH --cpus-per-task=32           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/bpe/bpe_%j.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/bpe/bpe_%j.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+export LANGUAGE=en_US.UTF-8
+export LANG=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+
+CWD=`pwd`
+WKD='/scratch/_projets_/almanach/WMT22'
+SPLITDIR=$WKD/data/TRANSLIT_BITEXT/splitted
+BPEDIR=$WKD/data/TRANSLIT_BITEXT/bped
+bpemodel=/scratch/lnishimw/models/checkpoints/xlmr.base/sentencepiece.bpe.model
+bpedict=/scratch/lnishimw/models/checkpoints/xlmr.base/dict.txt
+
+#/biling/uniform/16k/en-uk/
+mkdir -p $BPEDIR
+
+#==== APLLY BPE MODELS ====
+
+# direct=$BPEDIR/biling/uniform/
+# mkdir -p $direct
+# #1. resample for uniform sampled bpe models For parallel data
+# for j in 16k; do
+#     for dataset in train dev test; do
+#         OLDIFS=$IFS; IFS=',';
+#         for i in en,uk; do
+#             set -- $i;
+#             bpemodel=$BPEDIR/uniform_$j/$1$2/bpe_uniform_${j}.model
+#             direc=$direct/$j/$1-$2
+#             mkdir -p $direc/$dataset
+#             echo "BPEing $direc/$dataset/$dataset.$1-$2.*"
+        
+#             spm_encode --model=$bpemodel --alpha=0.1 \
+#                 < $SPLITDIR/$dataset/$dataset.$1-$2.$1 > $direc/$dataset/$dataset.$1-$2.$1.spm 
+            
+#             spm_encode --model=$bpemodel --alpha=0.1 \
+#                 < $SPLITDIR/$dataset/$dataset.$1-$2.$2 > $direc/$dataset/$dataset.$1-$2.$2.spm 
+#         done
+#         IFS=$OLDIFS
+#     done
+# done
+
+#For the multilingual setup
+#/scratch/_projets_/almanach/WMT22/data/PARALLEL/bped/multi/uniform/16k
+direct=$BPEDIR/multi/pretrained/
+mkdir -p $direct
+for j in xlmr; do
+    for dataset in train dev test; do
+        OLDIFS=$IFS; IFS=',';
+        for i in cl,en cl,ul cs,ul en,rl en,ul; do
+            set -- $i;
+            #bpemodel=$BPEDIR/uniform_${j}/all/bpe_uniform_${j}.model
+            direc=$direct/$j/$1-$2
+            mkdir -p $direc/$dataset
+            echo "BPEing $direc/$dataset/$dataset.$1-$2.*"
+
+            spm_encode --model=$bpemodel --alpha=0.1 \
+                < $SPLITDIR/$dataset/$dataset.$1-$2.$1 > $direc/$dataset/$dataset.$1-$2.$1.spm
+
+            spm_encode --model=$bpemodel --alpha=0.1 \
+                < $SPLITDIR/$dataset/$dataset.$1-$2.$2 > $direc/$dataset/$dataset.$1-$2.$2.spm
+        done
+        IFS=$OLDIFS
+    done
+    # copy BPE model dict (when using a pretrained BPE model e.g. XLMR)
+    cp $bpedict $direct/$j/dict.multi.txt
+done
+
+# direct=$BPEDIR/multi/tempr/
+# mkdir -p $direct
+# for j in 16k; do
+#     for dataset in train dev test; do
+#         OLDIFS=$IFS; IFS=',';
+#         for i in en,uk; do
+#             set -- $i;
+#             bpemodel=$BPEDIR/tmpr_${j}/all/bpe_tmpr_${j}.model
+#             direc=$direct/$j/$1-$2
+#             mkdir -p $direc/$dataset
+#             echo "BPEing $direc/$dataset/$dataset.$1-$2.*"
+
+#             spm_encode --model=$bpemodel --alpha=0.1 \
+#                 < $SPLITDIR/$dataset/$dataset.$1-$2.$1 > $direc/$dataset/$dataset.$1-$2.$1.spm
+
+#             spm_encode --model=$bpemodel --alpha=0.1 \
+#                 < $SPLITDIR/$dataset/$dataset.$1-$2.$2 > $direc/$dataset/$dataset.$1-$2.$2.spm
+#         done
+#         IFS=$OLDIFS
+#     done
+# done

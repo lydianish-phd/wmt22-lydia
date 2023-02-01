@@ -1,0 +1,87 @@
+#!/bin/bash
+#SBATCH --job-name=gen-flores  # nom du job
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:rtx6000:1
+#SBATCH --cpus-per-task=2           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/generate/gen_%j.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/generate/gen_%j.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+WKD='/scratch/_projets_/almanach/WMT22'
+FAIRDIR=$WKD/data/PARALLEL/fairseq
+MODELDIR=$WKD/models/biling/en-uk/biling-model/
+OUTDIR=/scratch/lnishimw/experiments/wmt22/experiment_001/
+DATADIR=$WKD/data/TESTS/extracted/FLORES/dev
+#DATADIR has the reference translations
+BPEDTDIR=$WKD/data/TESTS/bped/FLORES/biling/dev/
+#BPEDTDIR has the already BPEed source  files
+export NUMEXPR_MAX_THREADS=8
+
+cd /home/lnishimw/scripts/wmt22/fairseq
+
+for sub in 64k; do # 16k 32k 64k; do
+    OLDIFS=$IFS; IFS=',';
+    for i in en,uk; do
+        set -- $i;
+        OUTDIRNAME=${OUTDIR}finetune_b$sub$1$2
+        MODELNAME1=${MODELDIR}finetune_b$sub$1$2
+        MODELNAME2=${MODELDIR}finetune_b$sub$2$1
+        BPEDATA=$BPEDTDIR/$1$2/$sub
+
+        mkdir -p $OUTDIRNAME
+        echo $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt)
+        #almanach -A almanach        
+        cat  $BPEDATA/dev.$1-$2.$1.spm | fairseq-interactive $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt) \
+            --task multilingual_translation \
+            --lang-pairs $1-$2  \
+            --source-lang $1 --target-lang $2 \
+            --path ${MODELNAME1}/chkpt/checkpoint_best_$1_$2.pt \
+            --buffer-size 512 --batch-size 128 \
+            --remove-bpe=sentencepiece > $OUTDIRNAME/fldev_$12$2
+
+         cat  $BPEDATA/dev.$2-$1.$2.spm | fairseq-interactive $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt) \
+            --task multilingual_translation \
+            --lang-pairs $2-$1  \
+            --source-lang $2 --target-lang $1 \
+            --path ${MODELNAME2}/chkpt/checkpoint_best_$2_$1.pt \
+            --buffer-size 512 --batch-size 128  \
+            --remove-bpe=sentencepiece > $OUTDIRNAME/fldev_$22$1
+
+        #sed -n '/^H-/p' $OUTDIRNAME/gen_$12$2 > $OUTDIRNAME/out.txt
+        grep ^H $OUTDIRNAME/fldev_$12$2 | sort -V | cut -f3  > $OUTDIRNAME/fldev$12$2.txt
+        grep ^H $OUTDIRNAME/fldev_$22$1 | sort -V | cut -f3  > $OUTDIRNAME/fldev$22$1.txt
+    done
+    IFS=$OLDIFS
+done
+
+
+for sub in 64k; do #16k 32k 64k; do
+    OLDIFS=$IFS; IFS=',';
+    for i in en,uk; do
+
+        set -- $i;
+
+        OUTDIRNAME=${OUTDIR}finetune_b$sub$1$2
+        echo $1-$2',' $sub 'vocab'
+        #echo ${DATADIR}"/test.$1-$2.spm.$2"
+        sacrebleu ${DATADIR}"/dev.$2" -i $OUTDIRNAME/fldev$12$2.txt -m bleu -b -w 4 --tokenize intl
+        echo $2-$1',' $sub 'vocab'
+        sacrebleu ${DATADIR}"/dev.$1" -i $OUTDIRNAME/fldev$22$1.txt -m bleu -b -w 4 --tokenize intl
+    done
+    IFS=$OLDIFS
+done

@@ -1,0 +1,122 @@
+#!/bin/bash
+#SBATCH --job-name=binarize-xlmr  # nom du job
+#SBATCH --partition=almanach
+#SBATCH --account=almanach
+#SBATCH --cpus-per-task=16           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/binarize/binarize_%j.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/binarize/binarize_%j.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+# This script is responsible for binarizing the already sharded data 
+# You should use this for bidirectional or  multilingual NMT data binarization
+
+CWD=`pwd`
+WKD='/scratch/_projets_/almanach/WMT22'
+FAIRDIR=$WKD/data/TRANSLIT_BITEXT/fairseq
+BPEDIR=$WKD/data/TRANSLIT_BITEXT/bped
+SHARDIR=$WKD/data/TRANSLIT_BITEXT/sharded
+JOBS=25
+#==== PREPROCESS ====
+
+for sub in xlmr; do
+    #Create fairseq shared vocabulary for all the languages
+    #strip first three special tokens and append fake counts for each vocab
+    #see also https://github.com/pytorch/fairseq/issues/859
+    #preprocess the data into binarized format that fairseq knows how to ingest;
+    #used shared vocabulary dict from above for each of the directio
+    for shard in $SHARDIR/multi/pretrained/$sub/*; do
+        j=$(basename $shard)
+        echo $j
+        mkdir -p $FAIRDIR/multi/pretrained/$sub
+        OLDIFS=$IFS; IFS=',';
+        for i in cl,en cl,ul cs,ul en,rl en,ul; do
+            set -- $i;
+            name=$1$2$sub
+            VOCABDIR=$BPEDIR/multi/pretrained/$sub/
+            DESDIR=$FAIRDIR/multi/pretrained/$sub/
+            mkdir -p $DESDIR
+
+            if [ $j == 001 ] #the first shard is the only one with dev/test
+            then
+                #fairseq expects files to be named w/ lang suffix on the end
+                for dataset in train dev test; do
+                    mv $shard/$dataset.$1-$2.$1.spm $shard/$dataset.$1-$2.spm.$1
+                    mv $shard/$dataset.$1-$2.$2.spm $shard/$dataset.$1-$2.spm.$2
+                done
+
+                cp $VOCABDIR/dict.multi.txt $DESDIR/dict.$1.txt
+                cp $VOCABDIR/dict.multi.txt $DESDIR/dict.$2.txt
+
+                echo "$shard/" >> $DESDIR/bins.txt
+
+                fairseq-preprocess \
+                    --task translation_from_pretrained_xlm \
+                    --source-lang $1 --target-lang $2 \
+                    --trainpref $shard/train.$1-$2.spm \
+                    --validpref $shard/dev.$1-$2.spm \
+                    --testpref $shard/test.$1-$2.spm \
+                    --destdir $DESDIR/bin/$j \
+                    --thresholdsrc 0 --thresholdtgt 0 \
+                    --srcdict $VOCABDIR/dict.multi.txt \
+                    --tgtdict $VOCABDIR/dict.multi.txt \
+                    --workers $JOBS
+
+                fairseq-preprocess \
+                    --task translation_from_pretrained_xlm \
+                    --source-lang $2 --target-lang $1 \
+                    --trainpref $shard/train.$1-$2.spm \
+                    --validpref $shard/dev.$1-$2.spm \
+                    --testpref $shard/test.$1-$2.spm \
+                    --destdir $DESDIR/bin/$j \
+                    --thresholdsrc 0 --thresholdtgt 0 \
+                    --srcdict $VOCABDIR/dict.multi.txt \
+                    --tgtdict $VOCABDIR/dict.multi.txt \
+                    --workers $JOBS
+                
+            else
+                #fairseq expects files to be named w/ lang suffix on the end
+                mv $shard/train.$1-$2.$1.spm $shard/train.$1-$2.spm.$1
+                mv $shard/train.$1-$2.$2.spm $shard/train.$1-$2.spm.$2
+
+                echo ":$shard/" >> $DESDIR/bins.txt
+
+                fairseq-preprocess \
+                    --task translation_from_pretrained_xlm \
+                    --source-lang $1 --target-lang $2 \
+                    --trainpref $shard/train.$1-$2.spm \
+                    --destdir $DESDIR/bin/$j \
+                    --thresholdsrc 0 --thresholdtgt 0 \
+                    --srcdict $VOCABDIR/dict.multi.txt \
+                    --tgtdict $VOCABDIR/dict.multi.txt \
+                    --workers $JOBS
+
+                fairseq-preprocess \
+                    --task translation_from_pretrained_xlm \
+                    --source-lang $2 --target-lang $1 \
+                    --trainpref $shard/train.$1-$2.spm \
+                    --destdir $DESDIR/bin/$j \
+                    --thresholdsrc 0 --thresholdtgt 0 \
+                    --srcdict $VOCABDIR/dict.multi.txt \
+                    --tgtdict $VOCABDIR/dict.multi.txt \
+                    --workers $JOBS
+            fi
+        done
+        IFS=$OLDIFS
+    done
+done
+

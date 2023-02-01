@@ -1,0 +1,106 @@
+#!/bin/bash
+#SBATCH --job-name=gen-fairseq-en-uk-16k  # nom du job
+#SBATCH --partition=gpu
+#SBATCH --nodelist=gpu004
+#SBATCH --cpus-per-task=2           # number of cores per task (with gpu_p2: 1/8 of the 8-GPUs node)
+#SBATCH --ntasks=1             # Nombre total de processus MPI
+#SBATCH --ntasks-per-node=1    # Nombre de processus MPI par noeud
+# Dans le vocabulaire Slurm "multithread" fait référence à l'hyperthreading.
+#SBATCH --hint=nomultithread   # 1 processus MPI par coeur physique (pas d'hyperthreading)
+#SBATCH --time=48:00:00        # Temps d’exécution maximum demande (HH:MM:SS)
+#SBATCH --output=/scratch/lnishimw/logs/wmt22/generate/gen_%j.out  # Nom du fichier de sortie contenant l'ID et l'indice
+#SBATCH --error=/scratch/lnishimw/logs/wmt22/generate/gen_%j.out   # Nom du fichier d'erreur (ici commun avec la sortie)
+
+cd ${SLURM_SUBMIT_DIR}
+
+if [ -n $SLURM_JOB_ID ];  then
+    # check the original location through scontrol and $SLURM_JOB_ID
+    thisscript=$(scontrol show job $SLURM_JOBID | awk -F= '/Command=/{print $2}')
+    thisdir=`dirname $thisscript`
+else
+    # otherwise: started with bash. Get the real location.
+    thisdir=`realpath $(dirname $0)`
+fi
+
+WKD='/scratch/_projets_/almanach/WMT22'
+FAIRDIR=$WKD/data/PARALLEL/fairseq
+MODELDIR=$WKD/models/biling/en-uk/biling-model/
+OUTDIR=/scratch/lnishimw/experiments/wmt22/experiment_014/
+SHARDIR=$WKD/data/PARALLEL/sharded
+DATADIR=$WKD/data/PARALLEL/splitted/test
+export NUMEXPR_MAX_THREADS=8
+SCRIPTDIR='/home/lnishimw/scripts/wmt22'
+cd $SCRIPTDIR/fairseq
+
+for sub in 32k 64k; do
+    echo $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt)
+    OLDIFS=$IFS; IFS=',';
+    for i in en,uk; do
+        
+        set -- $i;
+        OUTDIRNAME=${OUTDIR}model_b$sub$1$2        
+        MODELNAME=${MODELDIR}model_b$sub$1$2
+        DESDIR=$FAIRDIR/biling/uniform/$1-$2/$sub/
+        mkdir -p $MODELNAME
+        mkdir -p $MODELNAME/chkpt
+        mkdir -p $OUTDIRNAME
+
+        echo  ${MODELNAME}/chkpt/checkpoint_best.pt
+        
+        fairseq-generate  $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt)  \
+            --path ${MODELNAME}/chkpt/checkpoint_best.pt \
+            --task multilingual_translation \
+            --gen-subset test \
+            --source-lang $1 \
+            --target-lang $2 \
+            --remove-bpe 'sentencepiece' \
+            --batch-size 128 \
+            --skip-invalid-size-inputs-valid-test \
+            --lang-pairs $1-$2,$2-$1 > $OUTDIRNAME/test_$12$2
+
+        fairseq-generate  $(cat $FAIRDIR/biling/uniform/$1-$2/$sub/bins.txt)  \
+            --path ${MODELNAME}/chkpt/checkpoint_best.pt \
+            --task multilingual_translation \
+            --gen-subset test \
+            --source-lang $2 \
+            --target-lang $1 \
+            --remove-bpe 'sentencepiece' \
+            --batch-size 128 \
+            --skip-invalid-size-inputs-valid-test \
+            --lang-pairs $1-$2,$2-$1 > $OUTDIRNAME/test_$22$1
+
+        echo "Done 1"
+        grep ^H $OUTDIRNAME/test_$12$2 | sort -V  | cut -f3 >  $OUTDIRNAME/test_$12$2.sort.txt
+        grep ^H $OUTDIRNAME/test_$12$2 | sort -V  | cut -f1  > $OUTDIRNAME/test_$12$2.num.txt
+        
+        grep ^H $OUTDIRNAME/test_$22$1 | sort -V  | cut -f3 >  $OUTDIRNAME/test_$22$1.sort.txt
+        grep ^H $OUTDIRNAME/test_$22$1 | sort -V  | cut -f1  > $OUTDIRNAME/test_$22$1.num.txt
+        
+        if [[ $sub == '16k' ]]; then
+            python $SCRIPTDIR/src/emptylines.py --linedir $OUTDIRNAME/test_$12$2.num.txt --refdir ${DATADIR}"/test.$1-$2.$2" --outrefdir ${OUTDIRNAME}"/test.$1-$2.red.$2" --hypdir $OUTDIRNAME/test_$12$2.sort.txt --outhypdir $OUTDIRNAME/test_$12$2.txt --deflinedir $OUTDIRNAME/test_$12$2.num.txt
+            python $SCRIPTDIR/src/emptylines.py --linedir $OUTDIRNAME/test_$12$2.num.txt --refdir ${DATADIR}"/test.$1-$2.$1" --outrefdir ${OUTDIRNAME}"/test.$1-$2.red.$1" --hypdir $OUTDIRNAME/test_$22$1.sort.txt --outhypdir $OUTDIRNAME/test_$22$1.txt --deflinedir $OUTDIRNAME/test_$12$2.num.txt
+        elif [[ $sub == '32k' ||  $sub == '64k' ]]; then
+            cp ${OUTDIR}model_b16k$1$2/test.$1-$2.red.$2 ${OUTDIR}model_b$sub$1$2/
+            cp ${OUTDIR}model_b16k$1$2/test.$1-$2.red.$1 ${OUTDIR}model_b$sub$1$2/
+            cp ${OUTDIR}model_b16k$1$2/test_$12$2.num.txt  ${OUTDIR}model_b$sub$1$2/test_$12$2x.num.txt
+            python $SCRIPTDIR/src/emptylines.py --linedir $OUTDIRNAME/test_$12$2.num.txt --hypdir $OUTDIRNAME/test_$12$2.sort.txt --outhypdir $OUTDIRNAME/test_$12$2.txt --deflinedir $OUTDIRNAME/test_$12$2x.num.txt
+            python $SCRIPTDIR/src/emptylines.py --linedir $OUTDIRNAME/test_$12$2.num.txt --hypdir $OUTDIRNAME/test_$22$1.sort.txt --outhypdir $OUTDIRNAME/test_$22$1.txt --deflinedir $OUTDIRNAME/test_$12$2x.num.txt
+        fi
+    done
+    IFS=$OLDIFS
+done
+
+for sub in 32k 64k; do
+    echo $sub
+    OLDIFS=$IFS; IFS=',';
+    for i in en,uk; do
+        set -- $i;
+        OUTDIRNAME=${OUTDIR}model_b$sub$1$2
+        MODELNAME=${MODELDIR}model_b$sub$1$2
+        echo $1-$2',' $sub 'vocab'
+        sacrebleu ${OUTDIRNAME}"/test.$1-$2.red.$2" -i $OUTDIRNAME/test_$12$2.txt -m bleu -b -w 4 --tokenize intl
+        echo $2-$1',' $sub 'vocab'
+        sacrebleu ${OUTDIRNAME}"/test.$1-$2.red.$1" -i $OUTDIRNAME/test_$22$1.txt -m bleu -b -w 4 --tokenize intl
+    done
+    IFS=$OLDIFS
+done
