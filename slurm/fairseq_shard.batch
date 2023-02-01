@@ -48,16 +48,16 @@ for sub in xlmr; do
         #this allows us to drop .spm and use dataset.xx-yy as the basename
         #of dataset.xx-yy.xx & dataset.xx-yy.yy for finding parallel files
         echo $BPEDIR/multi/pretrained/$sub/$1-$2/train/train.$1-$2
-        python $SCRIPTS/collect_data_files.py \
+        python $HOME/collect_data_files.py \
             $BPEDIR/multi/pretrained/$sub/$1-$2/train/ \
-            $SCRIPTS/configs/config.$name.train.yml \
+            $HOME/configs/config.$name.train.yml \
             "['en','cl','cs','ul','rl']" \
             --suffix .spm 
         #Shard the data; smaller datasets will be replicated into the 
         #shards that they're missing from. For motivation on replication,
         #see the end of section 2: https://arxiv.org/abs/2010.11125
-        python $SCRIPTS/shard_data.py \
-            --configs $SCRIPTS/configs/config.$name.train.yml \
+        python $HOME/shard_data.py \
+            --configs $HOME/configs/config.$name.train.yml \
             --outdir $SHARDIR/multi/pretrained/$sub \
             --min-n-shards 10
 
